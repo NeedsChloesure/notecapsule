@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import Modal from './Modal'
+import { alterHTMLForPublishing } from '../utils/publishContent.js'
 
 /**
  * Hidden debug menu for pulling a scheduled note back out of its Durable
@@ -18,6 +19,8 @@ export type DumpedNote = {
   html: string
   metadata: string
   alarm: number | null
+  /** Present when the note is over 4 MB uncompressed and the worker has the secret set. */
+  largeNoteSecret?: string
 }
 
 export type DumpMetadata = {
@@ -37,10 +40,20 @@ export type DumpMetadata = {
   compressed?: boolean
 }
 
+export type UnsentNote = {
+  title: string
+  content: string
+  tags: string[]
+  notebooks: string[]
+  attributes: boolean[]
+}
+
 type DebugMenuProps = {
   onClose: () => void
   /** Applies the dumped note to the editor + sidebar state. */
   onLoad: (note: DumpedNote) => void
+  /** The local unsent draft, if there is one. */
+  unsent: UnsentNote | null
 }
 
 type LoadState =
@@ -82,15 +95,22 @@ async function deleteDo(doId: string, secret: string): Promise<boolean> {
   return body.result === true
 }
 
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(2)} KiB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
+}
+
 function formatTimestamp(timestamp: number | null | undefined): string {
   if (!timestamp) return 'unknown'
   const date = new Date(timestamp)
   return `${date.toLocaleString()} (${Intl.DateTimeFormat().resolvedOptions().timeZone})`
 }
 
-function DebugMenu({ onClose, onLoad }: DebugMenuProps) {
+function DebugMenu({ onClose, onLoad, unsent }: DebugMenuProps) {
   const [doId, setDoId] = useState('')
   const [secret, setSecret] = useState(sessionStorage.getItem('debugSecret') ?? '')
+  const [largeNoteSecret, setLargeNoteSecret] = useState(sessionStorage.getItem('largeNoteSecret') ?? '')
   const [loadState, setLoadState] = useState<LoadState>({ phase: 'idle' })
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const [deleting, setDeleting] = useState(false)
@@ -100,6 +120,28 @@ function DebugMenu({ onClose, onLoad }: DebugMenuProps) {
   const metadata = loaded?.metadata ?? null
   const note = metadata?.note
   const alarm = loaded?.dump.alarm ?? metadata?.fromDate
+  const [unsentSizeBytes, setUnsentSizeBytes] = useState<number | null>(null)
+  const noteSizeBytes = loaded ? new TextEncoder().encode(loaded.dump.html).byteLength : 0
+
+  useEffect(() => {
+    if (!unsent) {
+      setUnsentSizeBytes(null)
+      return
+    }
+    let cancelled = false
+    const encoder = new TextEncoder()
+    void alterHTMLForPublishing(unsent.content)
+      .then((published) => {
+        if (!cancelled) setUnsentSizeBytes(encoder.encode(published).byteLength)
+      })
+      .catch((err) => {
+        console.error('Failed to compute unsent note size', err)
+        if (!cancelled) setUnsentSizeBytes(encoder.encode(unsent.content).byteLength)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [unsent])
 
   async function handleFetch(): Promise<void> {
     if (!doId.trim() || !secret.trim()) return
@@ -113,6 +155,10 @@ function DebugMenu({ onClose, onLoad }: DebugMenuProps) {
         parsed = JSON.parse(dump.metadata) as DumpMetadata
       } catch {
         // Keep raw view; metadata shape is not guaranteed across versions.
+      }
+      if (dump.largeNoteSecret) {
+        setLargeNoteSecret(dump.largeNoteSecret)
+        sessionStorage.setItem('largeNoteSecret', dump.largeNoteSecret)
       }
       setLoadState({ phase: 'loaded', dump, metadata: parsed })
     } catch (err) {
@@ -160,12 +206,49 @@ function DebugMenu({ onClose, onLoad }: DebugMenuProps) {
             }}
           />
         </label>
+        <label className="debug-field">
+          <span>Large note secret</span>
+          <input
+            type="password"
+            autoComplete="off"
+            placeholder="LARGE_NOTE_SECRET (allows notes up to 8 MB)"
+            value={largeNoteSecret}
+            onChange={(event) => {
+              setLargeNoteSecret(event.target.value)
+              if (event.target.value) sessionStorage.setItem('largeNoteSecret', event.target.value)
+              else sessionStorage.removeItem('largeNoteSecret')
+            }}
+          />
+        </label>
 
         <button type="button" className="debug-fetch" disabled={loadState.phase === 'loading' || !doId.trim() || !secret.trim()} onClick={() => void handleFetch()}>
           {loadState.phase === 'loading' ? 'Fetching…' : 'Pull from worker'}
         </button>
 
         {loadState.phase === 'error' && <p className="debug-error" role="alert">{loadState.message}</p>}
+
+        {unsent && (
+          <div className="debug-unsent">
+            <h3 className="debug-unsent-title">Unsent note (local, no secret needed)</h3>
+            <div className="debug-summary">
+              <div><span className="debug-key">Title</span>{unsent.title || <em>untitled</em>}</div>
+              <div><span className="debug-key">Note size</span>{unsentSizeBytes === null ? 'Calculating…' : `${formatBytes(unsentSizeBytes)} (${unsentSizeBytes.toLocaleString()} bytes)`}</div>
+              <div><span className="debug-key">Content</span>{unsent.content.length.toLocaleString()} chars</div>
+              <div><span className="debug-key">Attributes</span>{[
+                unsent.attributes[0] && 'archived',
+                unsent.attributes[1] && 'readonly',
+                unsent.attributes[2] && 'pinned',
+                unsent.attributes[3] && 'favorite',
+              ].filter(Boolean).join(', ') || 'none'}</div>
+              <div><span className="debug-key">Tags</span>{unsent.tags.length ? unsent.tags.join(', ') : 'none'}</div>
+              <div><span className="debug-key">Notebooks</span>{unsent.notebooks.length ? unsent.notebooks.join(', ') : 'none'}</div>
+            </div>
+            <details className="debug-raw">
+              <summary>Raw unsent note</summary>
+              <pre className="debug-raw-html">{unsent.content}</pre>
+            </details>
+          </div>
+        )}
 
         {loaded && (
           <>
@@ -183,6 +266,7 @@ function DebugMenu({ onClose, onLoad }: DebugMenuProps) {
               <div><span className="debug-key">Tags</span>{note?.tagIds?.length ? note.tagIds.join(', ') : 'none'}</div>
               <div><span className="debug-key">Notebooks</span>{note?.notebookIds?.length ? note.notebookIds.join(', ') : 'none'}</div>
               <div><span className="debug-key">Content</span>{loaded.dump.html.length.toLocaleString()} chars</div>
+              <div><span className="debug-key">Note size</span>{formatBytes(noteSizeBytes)} ({noteSizeBytes.toLocaleString()} bytes)</div>
             </div>
 
             <details className="debug-raw">

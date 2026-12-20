@@ -10,6 +10,14 @@ import { clearEverything } from './utils/clearEverything'
 import { prepareImageDataUrlForInsert, deleteAll } from './utils/imageStore'
 import DebugMenu, { type DumpMetadata, type DumpedNote } from './components/DebugMenu'
 
+/** True when the editor HTML has no text or media, only placeholder/blank nodes. */
+function isEditorContentEmpty(html: string): boolean {
+  const doc = new DOMParser().parseFromString(html, 'text/html')
+  const text = (doc.body.textContent ?? '').trim()
+  const hasMedia = doc.body.querySelector('img, video, audio, iframe, hr, table, canvas') !== null
+  return !hasMedia && (text === '' || text === 'Start writing your note...')
+}
+
 function EditorApp() {
   const deadState = sessionStorage.getItem('hasUnsentChanges')
   const [editorKey, setEditorKey] = useState<number>(0)
@@ -22,6 +30,13 @@ function EditorApp() {
   const [server, setServer] = useState<string | undefined>(sessionStorage.getItem('server') ?? undefined)
   const [debugMenuOpen, setDebugMenuOpen] = useState(false)
   const initialEditorKey = useRef(editorKey)
+  const hasUnsentNote =
+    deadState === '1' &&
+    (title.trim() !== '' ||
+      tags.length > 0 ||
+      notebooks.length > 0 ||
+      noteAttributes.some(Boolean) ||
+      !isEditorContentEmpty(content))
   const didInitialize = useRef(false)
 
   // If this is a fresh session (no unsent draft), drop any leftover draft data
@@ -162,6 +177,13 @@ function EditorApp() {
         <DebugMenu
           onClose={() => setDebugMenuOpen(false)}
           onLoad={(dump) => void loadDumpedNote(dump)}
+          unsent={hasUnsentNote ? {
+            title,
+            content,
+            tags,
+            notebooks,
+            attributes: noteAttributes,
+          } : null}
         />
       )}
     </div>

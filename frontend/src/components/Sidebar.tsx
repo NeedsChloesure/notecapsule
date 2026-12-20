@@ -3,8 +3,8 @@ import { Link } from 'react-router'
 import { useRef, useState } from 'react'
 import type { Dispatch, SetStateAction } from 'react'
 import { clearEverything } from '../utils/clearEverything.js'
-import { getImage } from '../utils/imageStore.js'
 import { primaryButtonSx, sidebarButtonSx } from './buttonStyles'
+import { alterHTMLForPublishing } from '../utils/publishContent.js'
 
 const DEFAULT_API_SERVER = 'https://api.notesnook.com'
 
@@ -217,8 +217,11 @@ function Sidebar({
       }
 
       const string = JSON.stringify(payload)
+      const headers: Record<string, string> = { 'Content-Type': "application/json" }
+      const largeNoteSecret = sessionStorage.getItem('largeNoteSecret')
+      if (largeNoteSecret) headers['X-Large-Note-Secret'] = largeNoteSecret
       const response = await fetch("/api", {
-        headers: {'Content-Type': "application/json"},
+        headers,
         body: string,
         method: "POST"
       })
@@ -420,44 +423,6 @@ function Sidebar({
       </Box>
     </Flex>
   )
-}
-
-async function alterHTMLForPublishing(content: string): Promise<string> {
-  const parser = new DOMParser()
-  const doc = parser.parseFromString(content, 'text/html')
-  const images = doc.querySelectorAll('img')
-  for (const image of images) {
-    const hash = image.dataset?.hash
-    if (hash !== undefined) {
-      const data = await getImage(hash)
-      if (!data) {
-        image.remove()
-        continue
-      }
-      image.src = data
-      image.removeAttribute("data-hash") // remove hash since the client will supply its own on receipt.
-      continue
-    }
-
-    // No hash: the image entered the document outside the normal flow and
-    // wasn't migrated to IndexedDB when it was inserted. Keep an inline data
-    // URL rather than dropping the image; it is never re-stored here because
-    // IndexedDB is cleared right after a successful publish.
-    const src = image.getAttribute('src')
-    if (src && src.startsWith('data:')) {
-      continue
-    }
-
-    image.remove()
-  }
-  const elements = doc.body.querySelectorAll("[data-block-id]")
-  for (const element of elements) {
-    // remove all data-block-ids since Notesnook will create its own on receipt.
-    // data-spacing *could* be removed but could functionally change the appearance of the content.
-    // so it's not something we should do.
-    element.removeAttribute("data-block-id")
-  }
-  return doc.body.innerHTML
 }
 
 export default Sidebar

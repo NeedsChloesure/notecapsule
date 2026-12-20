@@ -261,7 +261,10 @@ export default {
 			// DOs can only store ~2MiB per key, this check is actually very ambitious
 			// I don't want to have to update the worker if the size gets increased
 			// by a non significant amount.
-			if (stringToBytes.byteLength > 4_000_000) {
+			const largeSecret = env.LARGE_NOTE_SECRET
+			const isLargeAllowed = Boolean(largeSecret) && request.headers.get("X-Large-Note-Secret") === largeSecret
+			const maxContentBytes = isLargeAllowed ? 8_000_000 : 4_000_000
+			if (stringToBytes.byteLength > maxContentBytes) {
 				// return 413 for content that's definitely way too large.
 				return new Response(null, {status: 413})
 			}
@@ -348,7 +351,15 @@ export default {
 			}
 			const _stub = env.NOTESNOOK_FROM_THE_PAST.idFromString(DOid)
 			const stub = env.NOTESNOOK_FROM_THE_PAST.get(_stub)
-			return Response.json(await stub.DUMP())
+			const dump = await stub.DUMP()
+			const html = dump.html ?? ""
+			const uncompressedBytes = new TextEncoder().encode(html).byteLength
+			// Return the large note secret when this note needs it, so debug edits
+			// of a note over 4 MB can be sent again.
+			const largeNoteSecret = uncompressedBytes > 4_000_000 && env.LARGE_NOTE_SECRET
+				? env.LARGE_NOTE_SECRET
+				: undefined
+			return Response.json({ ...dump, ...(largeNoteSecret ? { largeNoteSecret } : {}) })
 		}
 		return new Response('Hello World!', { status: 405 });
 	},

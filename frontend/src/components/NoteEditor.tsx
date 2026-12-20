@@ -10,7 +10,7 @@ import {
 import { TextSelection } from '@tiptap/pm/state'
 import { EmotionThemeProvider } from '@notesnook/theme'
 import { Flex, Box, Input, Text } from '@theme-ui/components'
-import { prepareImageForInsert, prepareImageDataUrlForInsert, getImage } from '../utils/imageStore'
+import { prepareImageForInsert, prepareImageDataUrlForInsert, getImage, resizeImageDataUrl } from '../utils/imageStore'
 import WebcamCapture from './WebcamCapture'
 import DrawingPad from './DrawingPad'
 import Modal from './Modal'
@@ -366,6 +366,20 @@ function NoteEditor({content, onContentChange, tags, title, setTags, setTitle}:N
       }
       if (type === 'draw') {
         setCaptureMode({ type: 'draw' })
+      }
+      if (type === 'compress') {
+        if (!attachment?.hash) return
+        const editor = editorRef.current
+        const position = editor ? findSelectedImagePosition(editor) : undefined
+        if (!editor || position === undefined) return
+        const node = editor.state.doc.nodeAt(position)
+        if (!node || node.attrs.hash !== attachment.hash) return
+        const original = await getImage(attachment.hash)
+        if (!original) return
+        const resized = await resizeImageDataUrl(original)
+        if (resized === original) return
+        const attrs = await prepareImageDataUrlForInsert(resized, node.attrs.filename ?? '')
+        replaceImageAtPosition(editor, position, attachment.hash, attrs)
       }
     },
     [],

@@ -92,13 +92,84 @@ function readFileAsDataURL(file: File): Promise<string> {
   })
 }
 
-function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
+function loadImage(dataUrl: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image()
-    img.onload = () => resolve({ width: img.naturalWidth, height: img.naturalHeight })
+    img.onload = () => resolve(img)
     img.onerror = reject
     img.src = dataUrl
   })
+}
+
+async function getImageDimensions(dataUrl: string): Promise<{ width: number; height: number }> {
+  const img = await loadImage(dataUrl)
+  return { width: img.naturalWidth, height: img.naturalHeight }
+}
+
+const MAX_IMAGE_DIMENSION = 2048
+const IMAGE_QUALITY = 0.85
+
+function hasTransparency(ctx: CanvasRenderingContext2D, width: number, height: number): boolean {
+  const data = ctx.getImageData(0, 0, width, height).data
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] < 255) return true
+  }
+  return false
+}
+
+/**
+ * Downscales an image data URL so its longest side is at most `maxDimension`
+ * pixels, then re-encodes it to reduce its byte size. Animated GIFs and SVGs
+ * are left untouched. Images with transparency stay transparent: WebP is used
+ * when available, otherwise PNG. Returns the original data URL when resizing
+ * fails or would make the image larger.
+ */
+export async function resizeImageDataUrl(
+  dataUrl: string,
+  maxDimension = MAX_IMAGE_DIMENSION,
+  quality = IMAGE_QUALITY,
+): Promise<string> {
+  try {
+    const sourceMime = /^data:([^;,]+)/.exec(dataUrl)?.[1]?.toLowerCase() ?? ''
+    // Canvas would flatten an animated GIF to one frame and rasterize an SVG.
+    if (sourceMime === 'image/gif' || sourceMime === 'image/svg+xml') return dataUrl
+
+    const img = await loadImage(dataUrl)
+    const width = img.naturalWidth
+    const height = img.naturalHeight
+    if (!width || !height) return dataUrl
+
+    const scale = Math.min(1, maxDimension / Math.max(width, height))
+    const targetWidth = Math.max(1, Math.round(width * scale))
+    const targetHeight = Math.max(1, Math.round(height * scale))
+
+    const canvas = document.createElement('canvas')
+    canvas.width = targetWidth
+    canvas.height = targetHeight
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return dataUrl
+    ctx.imageSmoothingEnabled = true
+    ctx.imageSmoothingQuality = 'high'
+    ctx.drawImage(img, 0, 0, targetWidth, targetHeight)
+
+    const transparent = hasTransparency(ctx, targetWidth, targetHeight)
+    const webp = canvas.toDataURL('image/webp', quality)
+    let encoded: string
+    if (webp.startsWith('data:image/webp')) {
+      encoded = webp
+    } else if (transparent) {
+      // Never fall back to JPEG for transparent pixels; keep them in PNG.
+      encoded = canvas.toDataURL('image/png')
+    } else {
+      encoded = canvas.toDataURL('image/jpeg', quality)
+    }
+
+    if (scale === 1 && encoded.length >= dataUrl.length) return dataUrl
+    return encoded
+  } catch (err) {
+    console.error('Failed to resize image', err)
+    return dataUrl
+  }
 }
 
 /**

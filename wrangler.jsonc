@@ -39,7 +39,7 @@
 	},
 	"keep_vars": true,
 	"secrets": {
-		"required": ["DEBUG_AUTH_SECRET", "YEARS"]
+		"required": ["DEBUG_AUTH_SECRET", "LARGE_NOTE_SECRET", "YEARS"]
 	},
 	"ratelimits": [
 		{
